@@ -1,0 +1,138 @@
+"""Integration checks with a disposable PostgreSQL schema."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+import pytest
+from aiogram.exceptions import TelegramRetryAfter
+from aiogram.methods import SendMessage
+
+from app.db.schema import init_db
+from app.db.sleep import confirm_detected_sleep, get_sleep_history, save_detected_sleep
+from app.services import sleep_notification as notify
+
+
+@pytest.fixture
+def database(monkeypatch):
+    address = os.getenv("SLEEP_TRACKER_TEST_DB")
+    if not address:
+        pytest.skip("SLEEP_TRACKER_TEST_DB is not set")
+    name = f"test_{uuid4().hex}"
+    schema = sql.Identifier(name)
+    with psycopg.connect(address, autocommit=True) as db:
+        db.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+        isolated = make_conninfo(address, options=f"-c search_path={name}")
+        monkeypatch.setenv("DATABASE_URL", isolated)
+        try:
+            yield isolated
+        finally:
+            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
+
+
+def _period():
+    end = datetime.now(timezone.utc) - timedelta(hours=1)
+    return dict(start=end - timedelta(hours=7), end=end, total_minutes=420, activity_minutes=0)
+
+
+def test_empty_database_can_start_and_restart(database):
+    init_db()
+    init_db()
+    with psycopg.connect(database) as db:
+        assert db.execute("SELECT COUNT(*) FROM sleep_notifications").fetchone() == (0,)
+
+
+def test_existing_queue_is_migrated_without_losing_state(database):
+    with psycopg.connect(database) as db:
+        db.execute("""
+            CREATE TABLE sleep_notifications (
+                id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL,
+                detected_sleep_id BIGINT NOT NULL UNIQUE,
+                status TEXT NOT NULL, sent_at TEXT
+            )
+        """)
+        db.execute("INSERT INTO sleep_notifications VALUES (1, 23, 12, 'sent', '2026-01-01')")
+    init_db()
+    with psycopg.connect(database) as db:
+        assert db.execute("SELECT status, sent_at, attempts FROM sleep_notifications").fetchone() == (
+            "sent", "2026-01-01", 0,
+        )
+
+
+def test_deduplicates_and_claims_a_notification_once(database):
+    init_db()
+    period = _period()
+    detected, = save_detected_sleep(123, [period], enqueue_notification=True)
+    assert save_detected_sleep(123, [period], enqueue_notification=True) == []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = list(pool.map(notify.claim_notification, [123, 123]))
+    claim, = [row for row in claims if row]
+    assert claim[1:] == (detected, 1)
+
+
+def test_retries_after_rate_limit_and_delivers(database):
+    init_db()
+    detected, = save_detected_sleep(123, [_period()], enqueue_notification=True)
+    bot = SimpleNamespace(send_message=AsyncMock(side_effect=[
+        TelegramRetryAfter(SendMessage(chat_id=123, text="example"), "retry", retry_after=10),
+        SimpleNamespace(message_id=7),
+    ]))
+    asyncio.run(notify.send_pending_sleep_notifications(bot, 123))
+    assert notify.claim_notification(123) is None
+    with psycopg.connect(database) as db:
+        db.execute("UPDATE sleep_notifications SET next_attempt_at = CURRENT_TIMESTAMP")
+    asyncio.run(notify.send_pending_sleep_notifications(bot, 123))
+    with psycopg.connect(database) as db:
+        assert db.execute("""
+            SELECT status, attempts, telegram_message_id
+            FROM sleep_notifications WHERE detected_sleep_id = %s
+        """, (detected,)).fetchone() == ("sent", 2, 7)
+    assert bot.send_message.await_count == 2
+
+
+def test_recovers_abandoned_claim_and_fences_old_worker(database):
+    init_db()
+    save_detected_sleep(123, [_period()], enqueue_notification=True)
+    old = notify.claim_notification(123)
+    with psycopg.connect(database) as db:
+        db.execute("UPDATE sleep_notifications SET claimed_at = NOW() - INTERVAL '1 hour'")
+    current = notify.claim_notification(123)
+    assert current[:2] == old[:2] and current[2] == old[2] + 1
+    notify.update_notification_status(old[0], old[2], "sent", message_id=1)
+    notify.update_notification_status(current[0], current[2], "sent", message_id=2)
+    with psycopg.connect(database) as db:
+        assert db.execute("SELECT telegram_message_id FROM sleep_notifications").fetchone() == (2,)
+
+
+def test_confirmed_sleep_is_saved_once_and_no_longer_queued(database):
+    init_db()
+    detected, = save_detected_sleep(123, [_period()], enqueue_notification=True)
+    assert "уже подтверждена" not in confirm_detected_sleep(123, detected)
+    assert "уже подтверждена" in confirm_detected_sleep(123, detected)
+    assert len(get_sleep_history(123)) == 1
+    assert notify.claim_notification(123) is None
+
+
+def test_expired_last_attempt_is_marked_failed(database):
+    init_db()
+    save_detected_sleep(123, [_period()], enqueue_notification=True)
+    with psycopg.connect(database) as db:
+        db.execute("""
+            UPDATE sleep_notifications SET status = 'sending', attempts = 3,
+                claimed_at = NOW() - INTERVAL '1 hour'
+        """)
+    assert notify.claim_notification(123) is None
+    with psycopg.connect(database) as db:
+        assert db.execute("SELECT status FROM sleep_notifications").fetchone() == ("failed",)
+
+
+def test_user_requested_detection_does_not_send_an_extra_notification(database):
+    init_db()
+    assert save_detected_sleep(123, [_period()])
+    assert notify.claim_notification(123) is None

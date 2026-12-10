@@ -1,32 +1,10 @@
 services:
-  bot:
+  tracker:
     build: .
-    container_name: sleep-tracker-bot
     restart: unless-stopped
-
     env_file:
       - .env
-
-    volumes:
-      - ./data:/app/data
-
-    command: python -m app.bot.main
-
-  api:
-    build: .
-    container_name: sleep-tracker-api
-    restart: unless-stopped
-
-    env_file:
-      - .env
-
-    volumes:
-      - ./data:/app/data
-
+    environment:
+      SERVER_PORT: "8000"
     ports:
-      - "8000:8000"
-
-    command: >
-      uvicorn app.api.main:app
-      --host 0.0.0.0
-      --port 8000
+      - "${TRACKER_BIND_ADDRESS:-127.0.0.1}:${TRACKER_PORT:-8000}:8000"

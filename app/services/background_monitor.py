@@ -4,10 +4,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from aiogram import Bot
 
-from app.services.sleep_notification import (
-    register_sleep_notifications,
-    send_pending_sleep_notifications,
-)
+from app.services.sleep_notification import send_pending_sleep_notifications
 from app.db.activity import get_activity_events
 from app.db.sleep import save_detected_sleep
 from app.services.sleep_detector import (
@@ -59,7 +56,7 @@ def check_sleep_activity():
         )
         return
 
-    intervals = find_sleep_intervals(events)
+    intervals = find_sleep_intervals(events, min_hours=0)
     merged_intervals = merge_sleeping_intervals(intervals)
 
     logging.info(
@@ -96,14 +93,11 @@ def check_sleep_activity():
     new_ids = save_detected_sleep(
         user_id=int(user_id),
         periods=merged_intervals,
+        enqueue_notification=True,
     )
 
     if new_ids:
         logging.info(
-            register_sleep_notifications(
-                user_id=int(user_id),
-                detected_ids=new_ids,
-            ),
             "💾 Сохранено новых интервалов сна: %s. ID: %s",
             len(new_ids),
             new_ids,

@@ -6,16 +6,6 @@ def init_db():
 
     with get_connection() as connection:
         with connection.cursor() as cursor:
-            # Добавляем новые колонки в таблицу sleep_notifications, если их нет
-            cursor.execute("""
-                ALTER TABLE sleep_notifications
-                ADD COLUMN IF NOT EXISTS telegram_message_id BIGINT
-            """)
-            cursor.execute("""
-                ALTER TABLE sleep_notifications
-                ADD COLUMN IF NOT EXISTS last_error TEXT
-            """)
-
             # Ручные записи сна
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS sleep_records (
@@ -79,6 +69,17 @@ def init_db():
                     FOREIGN KEY (detected_sleep_id)
                         REFERENCES detected_sleep(id)
                 )
+            """)
+
+            # CREATE precedes ALTER on a fresh database. ALTER upgrades existing queues.
+            cursor.execute("""
+                ALTER TABLE sleep_notifications
+                ADD COLUMN IF NOT EXISTS telegram_message_id BIGINT,
+                ADD COLUMN IF NOT EXISTS last_error TEXT,
+                ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0,
+                ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ
+                    NOT NULL DEFAULT CURRENT_TIMESTAMP
             """)
 
             # Индекс для быстрого поиска активности

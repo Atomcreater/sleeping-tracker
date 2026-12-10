@@ -1,5 +1,7 @@
 import os
 from datetime import datetime
+from hmac import compare_digest
+from typing import Literal
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
@@ -21,11 +23,8 @@ async def health_check():
         "service": "Sleep Tracker API"
     }
 
-API_TOKEN = os.getenv("ACTIVITY_API_TOKEN")
-
-
 class ActivityEvent(BaseModel):
-    event_type: str
+    event_type: Literal["online", "offline", "activity"]
     event_time: datetime
 
 
@@ -35,16 +34,22 @@ async def startup():
 
 
 @app.post("/activity")
-async def receive_activity(
+def receive_activity(
     event: ActivityEvent,
     authorization: str | None = Header(default=None),
 ):
     # Проверяем секретный токен перед сохранением события
-    if not API_TOKEN or authorization != f"Bearer {API_TOKEN}":
+    token = os.getenv("ACTIVITY_API_TOKEN")
+    if not token or not authorization or not compare_digest(authorization.encode(), f"Bearer {token}".encode()):
         raise HTTPException(status_code=401, detail="Нет доступа")
 
     # Пока используем фиксированный ID для собственного аккаунта
-    user_id = int(os.getenv("SLEEP_TRACKER_USER_ID"))
+    try:
+        user_id = int(os.getenv("SLEEP_TRACKER_USER_ID", ""))
+    except ValueError:
+        raise HTTPException(status_code=503, detail="Приём событий не настроен") from None
+    if user_id <= 0:
+        raise HTTPException(status_code=503, detail="Приём событий не настроен")
 
     saved = save_activity_event(
         user_id=user_id,
@@ -52,13 +57,13 @@ async def receive_activity(
         event_type=event.event_type,
         source="iphone",
     )
-    
-        # После нового утреннего события проверяем завершённые периоды сна.
+
+    # После нового утреннего события проверяем завершённые периоды сна.
     if saved and event.event_type == "online":
         intervals = find_sleep_intervals_from_db(user_id)
         merged_intervals = merge_sleeping_intervals(intervals)
 
         # Сохраняем обнаруженные периоды сна без создания дубликатов.
-        save_detected_sleep(user_id, merged_intervals)
+        save_detected_sleep(user_id, merged_intervals, enqueue_notification=True)
 
     return {"success": True, "saved": saved}

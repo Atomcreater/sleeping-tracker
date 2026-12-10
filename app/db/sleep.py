@@ -112,7 +112,7 @@ def get_sleep_statistics(user_id, limit=7):
 
 
 
-def save_detected_sleep(user_id, periods):
+def save_detected_sleep(user_id, periods, *, enqueue_notification=False):
     new_ids = []
     local_tz = timezone(timedelta(hours=3))
 
@@ -231,6 +231,12 @@ def save_detected_sleep(user_id, periods):
                 if result is not None:
                     new_ids.append(result[0])
                     detected_intervals.append((start, end))
+                    if enqueue_notification:
+                        cursor.execute("""
+                            INSERT INTO sleep_notifications (user_id, detected_sleep_id)
+                            VALUES (%s, %s)
+                            ON CONFLICT (detected_sleep_id) DO NOTHING
+                        """, (user_id, result[0]))
 
     return new_ids
 
