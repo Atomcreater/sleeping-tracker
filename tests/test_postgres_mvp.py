@@ -222,3 +222,24 @@ def test_schedule_migration_and_atomic_claim(database):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: claim_scheduled_message(123, "weekly", day), range(2)))
     assert sorted(results) == [False, True]
+
+
+def test_dashboard_reads_only_authorized_postgres_history(database, monkeypatch):
+    from fastapi.testclient import TestClient
+    from test_dashboard import BOT_TOKEN, signed_init_data
+    from app.api.api import app
+
+    monkeypatch.setenv("BOT_TOKEN", BOT_TOKEN)
+    init_db()
+    period = _period()
+    for user in (123, 456):
+        detected, = save_detected_sleep(user, [period])
+        correction = (period["start"], period["end"], 30) if user == 456 else None
+        confirm_detected_sleep(user, detected, correction)
+    client = TestClient(app)
+    timestamp = int(datetime.now(timezone.utc).timestamp())
+    for user, minutes in ((123, 420), (456, 390)):
+        headers = {"Authorization": f"tma {signed_init_data(user, timestamp)}"}
+        response = client.get("/api/dashboard?days=7", headers=headers)
+        assert response.status_code == 200
+        assert [row["minutes"] for row in response.json()["history"]] == [minutes]

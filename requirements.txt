@@ -7,3 +7,4 @@ uvicorn
 psycopg[binary]
 tzdata
 openpyxl==3.1.5
+httpx==0.28.1

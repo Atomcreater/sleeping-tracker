@@ -1,10 +1,12 @@
+import os
 from datetime import datetime, time, timedelta, timezone
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiogram import Router
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import BufferedInputFile, Message
+from aiogram.types import BufferedInputFile, Message, WebAppInfo
 from app.bot.keyboards import main_menu, sleep_review_keyboard
 from aiogram import F
 from aiogram.types import (
@@ -140,6 +142,21 @@ async def start_command(message: Message):
     )
 
 
+@router.message(Command("dashboard"), F.chat.type == "private")
+async def dashboard_command(message: Message):
+    url = os.getenv("MINI_APP_URL", "")
+    try:
+        parsed = urlsplit(url)
+        ready = parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password
+    except ValueError:
+        ready = False
+    if not ready:
+        await message.answer("Дневник пока не подключён. Нужен HTTPS-адрес веб-приложения.")
+        return
+    button = InlineKeyboardButton(text="Открыть дневник сна", web_app=WebAppInfo(url=url))
+    await message.answer("История сна и графики", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
+
+
 @router.message(Command("help"))
 async def help_command(message: Message):
     await message.answer(
@@ -149,7 +166,8 @@ async def help_command(message: Message):
         "/sleep — начать отслеживание сна\n"
         "/wake — завершить отслеживание сна\n"
         "/history — история сна\n"
-        "/stats — статистика сна"
+        "/stats — статистика сна\n"
+        "/dashboard — веб-дневник сна"
     )
 
 

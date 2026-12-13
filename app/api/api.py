@@ -1,9 +1,12 @@
+from contextlib import asynccontextmanager
 import os
 from datetime import datetime
 from hmac import compare_digest
 from typing import Literal
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.staticfiles import StaticFiles
+from app.api.dashboard import WEB_DIR, router as dashboard_router
 from pydantic import BaseModel
 from app.services.sleep_detector import (
     find_sleep_intervals_from_db,
@@ -16,7 +19,17 @@ from app.db.sleep import save_detected_sleep
 
 load_dotenv()
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app):
+    init_db()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+app.include_router(dashboard_router)
+app.mount("/dashboard/assets", StaticFiles(directory=WEB_DIR), name="dashboard-assets")
+
+
 @app.get("/health")
 async def health_check():
     return {
@@ -27,11 +40,6 @@ async def health_check():
 class ActivityEvent(BaseModel):
     event_type: Literal["online", "offline", "activity"]
     event_time: datetime
-
-
-@app.on_event("startup")
-async def startup():
-    init_db()
 
 
 @app.post("/activity")
