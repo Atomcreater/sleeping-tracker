@@ -13,6 +13,7 @@ from aiogram.types import (
     InlineKeyboardButton,
 )
 from app.services.analytics import build_report, csv_report, records_in_period
+from app.services.excel_report import excel_report
 from app.services.sleep_detector import find_sleep_intervals_from_db, merge_sleeping_intervals
 
 from app.db.preferences import get_preferences, update_preferences
@@ -279,12 +280,21 @@ async def analytics_command(message: Message, command: CommandObject):
 
 
 @router.message(Command("export"), F.chat.type == "private")
-async def export_command(message: Message):
-    timezone_name, _, _ = get_preferences(message.from_user.id)
+async def export_command(message: Message, command: CommandObject):
+    requested = (command.args or "csv").strip().lower()
+    if requested not in {"csv", "xlsx"}:
+        await message.answer("Выбери формат: /export csv или /export xlsx.")
+        return
+    timezone_name, goal, _ = get_preferences(message.from_user.id)
     tz = ZoneInfo(timezone_name)
     today = datetime.now(tz).date()
-    rows = analytics_rows(message.from_user.id, today, 90, tz)
-    await message.answer_document(BufferedInputFile(csv_report(rows), filename="sleep-90-days.csv"))
+    rows = list(analytics_rows(message.from_user.id, today, 90, tz))
+    if requested == "xlsx":
+        report = build_report(rows, today, 90, goal_minutes=goal, tz=tz)
+        content = excel_report(rows, report["calendar"], goal)
+    else:
+        content = csv_report(rows)
+    await message.answer_document(BufferedInputFile(content, filename=f"sleep-90-days.{requested}"))
 
 
 @router.message(Command("accuracy"), F.chat.type == "private")
