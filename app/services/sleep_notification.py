@@ -39,6 +39,7 @@ def claim_notification(user_id: int):
                     JOIN detected_sleep AS d
                       ON d.id = n.detected_sleep_id AND d.user_id = n.user_id
                     WHERE n.user_id = %s AND n.attempts < %s
+                      AND d.dismissed_at IS NULL
                       AND (
                         (n.status = 'pending' AND n.next_attempt_at <= CURRENT_TIMESTAMP)
                         OR (n.status = 'sending'

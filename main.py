@@ -11,6 +11,7 @@ from app.api.api import app
 from app.bot.commands import router
 from app.db.schema import init_db
 from app.services.background_monitor import background_sleep_monitor
+from app.services.personalization import monitor_sleep_schedule
 
 
 async def run_bot(bot: Bot):
@@ -58,6 +59,7 @@ async def main():
             run_bot(bot),
             run_api(),
             background_sleep_monitor(bot),
+            monitor_sleep_schedule(bot),
         )
     finally:
         await bot.session.close()

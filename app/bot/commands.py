@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiogram import Router
 from aiogram.filters import Command, CommandObject
@@ -16,7 +16,7 @@ from app.services.analytics import build_report, csv_report, records_in_period
 from app.services.excel_report import excel_report
 from app.services.sleep_detector import find_sleep_intervals_from_db, merge_sleeping_intervals
 
-from app.db.preferences import get_preferences, update_preferences
+from app.db.preferences import get_preferences, set_schedule, update_preferences
 from app.db.sleep import (
     start_sleep,
     finish_sleep,
@@ -28,7 +28,10 @@ from app.db.sleep import (
     get_pending_sleep,
     confirm_detected_sleep,
     get_detected_sleep_by_id,
-    find_sleep_overlaps
+    find_sleep_overlaps,
+    get_sleep_overlaps,
+    edit_sleep_record,
+    delete_sleep_record,
 )
 
 router = Router()
@@ -333,6 +336,85 @@ async def settings_command(message: Message, command: CommandObject):
     tz, goal, automatic = get_preferences(user_id)
     status = "включён" if automatic else "выключен"
     await message.answer(f"Часовой пояс сводок: {tz}\nЦель: {format_duration(goal)}\nАвтоматический анализ: {status}")
+
+
+@router.message(Command("schedule"), F.chat.type == "private")
+async def schedule_command(message: Message, command: CommandObject):
+    kind, _, value = (command.args or "").strip().partition(" ")
+    value = value.strip()
+    help_text = (
+        "Расписание по часовому поясу из /settings:\n"
+        "/schedule bedtime 22:30 — напоминание\n"
+        "/schedule morning 08:00 — утренний отчёт\n"
+        "/schedule weekly 09:00 — сводка по понедельникам\n"
+        "Вместо времени укажи off, чтобы отключить сообщение."
+    )
+    if kind not in {"bedtime", "morning", "weekly"}:
+        await message.answer(help_text)
+        return
+    at = None
+    if value != "off":
+        try:
+            at = time.fromisoformat(value)
+            if value != at.isoformat(timespec="minutes") or at.tzinfo:
+                raise ValueError
+        except ValueError:
+            await message.answer(help_text)
+            return
+    set_schedule(message.from_user.id, kind, at)
+    await message.answer("Расписание сохранено." if at is not None else "Сообщение отключено.")
+
+
+def record_identifier(value):
+    if not value.isascii() or not value.isdecimal() or len(value) > 19:
+        raise ValueError("Укажи номер записи из /records.")
+    number = int(value)
+    if not 0 < number < 2**63:
+        raise ValueError("Укажи номер записи из /records.")
+    return number
+
+
+@router.message(Command("records"), F.chat.type == "private")
+async def records_command(message: Message):
+    rows = [row for row in get_sleep_overlaps(message.from_user.id) if row[3] is not None][-10:]
+    if not rows:
+        await message.answer("Нет завершённых записей.")
+        return
+    records = "\n".join(f"№{number} · {day} · {format_duration(minutes)}" for number, day, _, _, minutes, _ in reversed(rows))
+    await message.answer(records + "\n\nИзменить: /editrecord. Удалить: /deleterecord НОМЕР.")
+
+
+@router.message(Command("editrecord"), F.chat.type == "private")
+async def editrecord_command(message: Message, command: CommandObject):
+    args = (command.args or "").split()
+    if len(args) != 3:
+        await message.answer("Формат: /editrecord 12 2026-12-10T23:00+03:00 2026-12-11T07:00+03:00")
+        return
+    try:
+        record_id = record_identifier(args[0])
+        try:
+            start, end = map(datetime.fromisoformat, args[1:])
+        except ValueError:
+            raise ValueError("Укажи обе даты в формате ГГГГ-ММ-ДДTЧЧ:ММ+03:00.") from None
+        updated = edit_sleep_record(message.from_user.id, record_id, start, end)
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+    await message.answer("Запись обновлена." if updated else "Завершённая запись не найдена.")
+
+
+@router.message(Command("deleterecord"), F.chat.type == "private")
+async def deleterecord_command(message: Message, command: CommandObject):
+    try:
+        record_id = record_identifier((command.args or "").strip())
+    except ValueError as exc:
+        await message.answer(str(exc))
+        return
+    button = InlineKeyboardButton(text="Подтвердить удаление", callback_data=f"delete_record:{record_id}")
+    await message.answer(
+        f"Удалить завершённую запись №{record_id}? Если передумал, просто закрой сообщение.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
+    )
 
 
 @router.message(Command("detect"))
@@ -948,6 +1030,18 @@ async def confirm_sleep_button(callback: CallbackQuery):
     await callback.message.answer(
         f"🌙 {result}"
     )
+
+@router.callback_query(F.data.startswith("delete_record:"), F.message.chat.type == "private")
+async def delete_record_button(callback: CallbackQuery):
+    try:
+        record_id = record_identifier(callback.data.split(":", 1)[1])
+    except ValueError as exc:
+        await callback.answer(str(exc))
+        return
+    deleted = delete_sleep_record(callback.from_user.id, record_id)
+    await callback.answer("Запись удалена." if deleted else "Завершённая запись не найдена.", show_alert=True)
+    await callback.message.edit_reply_markup(reply_markup=None)
+
 
 @router.callback_query()
 async def debug_callback(callback: CallbackQuery):

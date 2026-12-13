@@ -250,7 +250,7 @@ def get_pending_sleep(user_id):
                 SELECT d.id, d.sleep_start, d.sleep_end,
                        d.sleep_minutes, d.activity_minutes
                 FROM detected_sleep AS d
-                WHERE d.user_id = %s
+                WHERE d.user_id = %s AND d.dismissed_at IS NULL
                   AND NOT EXISTS (
                       SELECT 1 FROM sleep_records AS s
                       WHERE s.user_id = d.user_id
@@ -300,7 +300,7 @@ def confirm_detected_sleep(user_id, detected_id, corrected=None):
             cursor.execute("""
                 SELECT sleep_start, sleep_end, sleep_minutes
                 FROM detected_sleep
-                WHERE id = %s AND user_id = %s
+                WHERE id = %s AND user_id = %s AND dismissed_at IS NULL
                 FOR UPDATE
             """, (detected_id, user_id))
             row = cursor.fetchone()
@@ -429,7 +429,7 @@ def get_sleep_overlaps(user_id: int):
 
             return cursor.fetchall()
 
-def find_sleep_overlaps(user_id: int, new_start: str, new_end: str):
+def find_sleep_overlaps(user_id: int, new_start, new_end, *, exclude_id=None):
     """
     Находит записи сна, пересекающиеся с указанным интервалом.
     Ничего не изменяет в PostgreSQL.
@@ -487,6 +487,9 @@ def find_sleep_overlaps(user_id: int, new_start: str, new_end: str):
             duration_minutes,
             source
         ) = record
+
+        if record_id == exclude_id:
+            continue
 
         # Незавершённый сон тоже может пересекаться
         old_start = parse_datetime(sleep_start, sleep_date)
@@ -546,3 +549,50 @@ def get_detection_comparison(user_id):
                 WHERE d.user_id = %s AND r.duration_minutes > 0
             """, (user_id,))
             return cursor.fetchone()
+
+
+def edit_sleep_record(user_id, record_id, start, end):
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("Укажи смещение часового пояса для обеих дат.")
+    minutes = int((end - start).total_seconds() // 60)
+    if minutes < 1 or end > get_current_time():
+        raise ValueError("Интервал должен длиться не меньше минуты и закончиться в прошлом.")
+
+    with get_connection() as connection:
+        cursor = connection.cursor()
+        _lock_user(cursor, user_id)
+        row = cursor.execute("""
+            SELECT 1 FROM sleep_records
+            WHERE user_id = %s AND id = %s AND wake_up IS NOT NULL
+        """, (user_id, record_id)).fetchone()
+        if row is None:
+            return False
+        if find_sleep_overlaps(user_id, start, end, exclude_id=record_id):
+            raise ValueError("Интервал пересекается с другой записью сна.")
+        cursor.execute("""
+            UPDATE sleep_records SET sleep_date = %s, sleep_start = %s, wake_up = %s,
+                                     duration_minutes = %s
+            WHERE user_id = %s AND id = %s
+        """, (start.date().isoformat(), start.isoformat(), end.isoformat(), minutes, user_id, record_id))
+        return True
+
+
+def delete_sleep_record(user_id, record_id):
+    with get_connection() as connection:
+        cursor = connection.cursor()
+        _lock_user(cursor, user_id)
+        row = cursor.execute("""
+            DELETE FROM sleep_records WHERE user_id = %s AND id = %s AND wake_up IS NOT NULL
+            RETURNING source
+        """, (user_id, record_id)).fetchone()
+        if row is None:
+            return False
+        # A deleted confirmation must not bring its old suggestion back into the queue.
+        prefix = "detected_confirmed:"
+        detected_id = row[0].removeprefix(prefix)
+        if row[0].startswith(prefix) and detected_id.isdecimal():
+            cursor.execute("""
+                UPDATE detected_sleep SET dismissed_at = CURRENT_TIMESTAMP
+                WHERE user_id = %s AND id = %s
+            """, (user_id, int(detected_id)))
+        return True

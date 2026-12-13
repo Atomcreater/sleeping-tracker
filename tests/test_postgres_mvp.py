@@ -172,3 +172,53 @@ def test_disabled_tracking_does_not_store_an_activity_event(database, monkeypatc
     assert receive_activity(event, "Bearer test-token") == {"success": True, "saved": False}
     update_preferences(123, automatic=True)
     assert receive_activity(event, "Bearer test-token") == {"success": True, "saved": True}
+
+
+def test_edits_only_owned_records_and_rejects_overlap(database):
+    from app.db.sleep import edit_sleep_record, get_sleep_overlaps
+
+    init_db()
+    period = _period()
+    detected, = save_detected_sleep(123, [period])
+    confirm_detected_sleep(123, detected)
+    earlier = {**period, "start": period["start"] - timedelta(days=1), "end": period["end"] - timedelta(days=1)}
+    detected, = save_detected_sleep(123, [earlier])
+    confirm_detected_sleep(123, detected)
+    record_id = get_sleep_overlaps(123)[-1][0]
+    assert not edit_sleep_record(456, record_id, period["start"], period["end"])
+    with pytest.raises(ValueError, match="пересекается"):
+        edit_sleep_record(123, record_id, earlier["start"], earlier["end"])
+    assert edit_sleep_record(123, record_id, period["start"] + timedelta(hours=1), period["end"])
+    assert get_sleep_history(123)[0][-1] == 360
+
+
+def test_delete_removes_confirmation_without_reopening_suggestion(database):
+    from app.db.sleep import delete_sleep_record, get_pending_sleep, get_sleep_overlaps
+
+    init_db()
+    detected, = save_detected_sleep(123, [_period()], enqueue_notification=True)
+    confirm_detected_sleep(123, detected)
+    record_id = get_sleep_overlaps(123)[0][0]
+    assert not delete_sleep_record(456, record_id)
+    assert delete_sleep_record(123, record_id)
+    assert not delete_sleep_record(123, record_id)
+    assert not get_sleep_history(123)
+    assert not get_pending_sleep(123)
+    assert notify.claim_notification(123) is None
+    assert confirm_detected_sleep(123, detected) == "Оценка не найдена."
+
+
+def test_schedule_migration_and_atomic_claim(database):
+    from datetime import date, time
+    from app.db.preferences import claim_scheduled_message, scheduled_users, set_schedule
+
+    init_db()
+    init_db()
+    set_schedule(123, "morning", time(8))
+    set_schedule(123, "weekly", time(9))
+    set_schedule(123, "morning", None)
+    assert scheduled_users() == [(123, "Europe/Moscow", 480, None, None, time(9))]
+    day = date(2026, 12, 14)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: claim_scheduled_message(123, "weekly", day), range(2)))
+    assert sorted(results) == [False, True]

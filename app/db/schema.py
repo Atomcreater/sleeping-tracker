@@ -92,6 +92,25 @@ def init_db():
                 )
             """)
 
+            cursor.execute("""
+                ALTER TABLE sleep_preferences
+                ADD COLUMN IF NOT EXISTS bedtime_at TIME,
+                ADD COLUMN IF NOT EXISTS morning_at TIME,
+                ADD COLUMN IF NOT EXISTS weekly_at TIME
+            """)
+            cursor.execute("""
+                ALTER TABLE detected_sleep
+                ADD COLUMN IF NOT EXISTS dismissed_at TIMESTAMPTZ
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS scheduled_sleep_messages (
+                    user_id BIGINT NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ('bedtime', 'morning', 'weekly')),
+                    local_day DATE NOT NULL,
+                    PRIMARY KEY (user_id, kind, local_day)
+                )
+            """)
+
             # Индекс для быстрого поиска активности
             cursor.execute("""
                 CREATE INDEX IF NOT EXISTS idx_activity_user_time
