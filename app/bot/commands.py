@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from aiogram import Router
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message
+from aiogram.types import BufferedInputFile, Message
 from app.bot.keyboards import main_menu, sleep_review_keyboard
 from aiogram import F
 from aiogram.types import (
@@ -11,13 +12,17 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     InlineKeyboardButton,
 )
+from app.services.analytics import build_report, csv_report, records_in_period
 from app.services.sleep_detector import find_sleep_intervals_from_db, merge_sleeping_intervals
 
+from app.db.preferences import get_preferences, update_preferences
 from app.db.sleep import (
     start_sleep,
     finish_sleep,
     get_sleep_history,
     get_sleep_statistics,
+    get_sleep_period,
+    get_detection_comparison,
     save_detected_sleep,
     get_pending_sleep,
     confirm_detected_sleep,
@@ -233,6 +238,92 @@ async def stats_command(message: Message):
         format_sleep_statistics(*statistics),
         parse_mode="HTML"
     )
+
+def analytics_rows(user_id, today, days, tz):
+    first_day = today - timedelta(days=days - 1)
+    rows = get_sleep_period(user_id, first_day - timedelta(days=2), today + timedelta(days=2))
+    return records_in_period(rows, first_day, today, tz)
+
+
+@router.message(Command("analytics"), F.chat.type == "private")
+async def analytics_command(message: Message, command: CommandObject):
+    requested = command.args or "7"
+    if requested not in {"7", "30", "90"}:
+        await message.answer("Выбери период: /analytics 7, /analytics 30 или /analytics 90.")
+        return
+    timezone_name, goal, _ = get_preferences(message.from_user.id)
+    tz = ZoneInfo(timezone_name)
+    today = datetime.now(tz).date()
+    days = int(requested)
+    rows = analytics_rows(message.from_user.id, today, days, tz)
+    report = build_report(rows, today, days, goal_minutes=goal, tz=tz)
+    if not report["sample_count"]:
+        await message.answer("За этот период нет завершённых записей.")
+        return
+    bars = "".join(
+        "·" if value is None else "▁▂▃▄▅▆▇█"[min(value // 60, 7)]
+        for value in report["calendar"].values()
+    )
+    weeks = "\n".join(f"{day}: {format_duration(value)}" for day, value in report["weeks"].items())
+    regularity = report["regularity"]
+    regularity_text = f"{regularity}%" if regularity is not None else "не определена"
+    await message.answer(
+        f"Сон за {days} дней\nЗаписей: {report['sample_count']}\n"
+        f"Средняя длительность: {format_duration(report['average_minutes'])}\n"
+        f"Среднее засыпание: {report['average_start'] or '—'}\n"
+        f"Среднее пробуждение: {report['average_end'] or '—'}\n"
+        f"Регулярность времени засыпания: {regularity_text}\n"
+        f"Дефицит относительно цели {format_duration(goal)}: {format_duration(report['deficit_minutes'])}\n\n"
+        f"Длительность по дням (· — нет записи)\n{bars}\n\nСреднее по неделям\n{weeks}"
+    )
+
+
+@router.message(Command("export"), F.chat.type == "private")
+async def export_command(message: Message):
+    timezone_name, _, _ = get_preferences(message.from_user.id)
+    tz = ZoneInfo(timezone_name)
+    today = datetime.now(tz).date()
+    rows = analytics_rows(message.from_user.id, today, 90, tz)
+    await message.answer_document(BufferedInputFile(csv_report(rows), filename="sleep-90-days.csv"))
+
+
+@router.message(Command("accuracy"), F.chat.type == "private")
+async def accuracy_command(message: Message):
+    count, mae, bias = get_detection_comparison(message.from_user.id)
+    if not count:
+        await message.answer("Подтверди или исправь оценки сна через /review, чтобы сравнить длительность.")
+        return
+    await message.answer(
+        f"Совпавших записей: {count}\n"
+        f"Средняя абсолютная разница: {mae:.1f} мин\n"
+        f"Средняя поправка к автоматической оценке: {bias:+.1f} мин.\n"
+        "Подтверждённая оценка может совпадать с автоматической без независимого измерения."
+    )
+
+
+@router.message(Command("settings"), F.chat.type == "private")
+async def settings_command(message: Message, command: CommandObject):
+    user_id = message.from_user.id
+    action, _, value = (command.args or "").strip().partition(" ")
+    value = value.strip()
+    if action == "timezone":
+        try:
+            ZoneInfo(value)
+        except (ValueError, ZoneInfoNotFoundError):
+            await message.answer("Укажи название часового пояса, например /settings timezone Europe/Moscow.")
+            return
+        update_preferences(user_id, timezone_name=value)
+    elif action == "goal" and value.isascii() and value.isdecimal() and len(value) <= 4 and 60 <= int(value) <= 1440:
+        update_preferences(user_id, goal_minutes=int(value))
+    elif action == "auto" and value in {"on", "off"}:
+        update_preferences(user_id, automatic=value == "on")
+    elif action:
+        await message.answer("Настройки: /settings timezone Europe/Moscow, /settings goal 480, /settings auto off или on.")
+        return
+    tz, goal, automatic = get_preferences(user_id)
+    status = "включён" if automatic else "выключен"
+    await message.answer(f"Часовой пояс сводок: {tz}\nЦель: {format_duration(goal)}\nАвтоматический анализ: {status}")
+
 
 @router.message(Command("detect"))
 async def detect_command(message: Message):

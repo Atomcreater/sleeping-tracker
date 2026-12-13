@@ -82,6 +82,16 @@ def init_db():
                     NOT NULL DEFAULT CURRENT_TIMESTAMP
             """)
 
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS sleep_preferences (
+                    user_id BIGINT PRIMARY KEY,
+                    timezone_name TEXT NOT NULL DEFAULT 'Europe/Moscow',
+                    goal_minutes INTEGER NOT NULL DEFAULT 480
+                        CHECK (goal_minutes BETWEEN 60 AND 1440),
+                    automatic BOOLEAN NOT NULL DEFAULT TRUE
+                )
+            """)
+
             # Индекс для быстрого поиска активности
             cursor.execute("""
                 CREATE INDEX IF NOT EXISTS idx_activity_user_time

@@ -6,6 +6,7 @@ from aiogram import Bot
 
 from app.services.sleep_notification import send_pending_sleep_notifications
 from app.db.activity import get_activity_events
+from app.db.preferences import get_preferences
 from app.db.sleep import save_detected_sleep
 from app.services.sleep_detector import (
     find_sleep_intervals,
@@ -18,6 +19,9 @@ def check_sleep_activity():
 
     if not user_id:
         logging.warning("Не задан SLEEP_TRACKER_USER_ID")
+        return
+
+    if not get_preferences(int(user_id))[2]:
         return
 
     events = get_activity_events(
@@ -123,10 +127,9 @@ async def background_sleep_monitor(bot: Bot):
             user_id = os.getenv("SLEEP_TRACKER_USER_ID")
 
             if user_id:
-                await send_pending_sleep_notifications(
-                    bot=bot,
-                    user_id=int(user_id),
-                )
+                _, _, automatic = await asyncio.to_thread(get_preferences, int(user_id))
+                if automatic:
+                    await send_pending_sleep_notifications(bot=bot, user_id=int(user_id))
         except Exception:
             logging.exception("Ошибка обработки уведомлений")
 

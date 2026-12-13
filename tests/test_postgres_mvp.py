@@ -136,3 +136,39 @@ def test_user_requested_detection_does_not_send_an_extra_notification(database):
     init_db()
     assert save_detected_sleep(123, [_period()])
     assert notify.claim_notification(123) is None
+
+
+def test_preferences_keep_other_fields_and_are_user_scoped(database):
+    from app.db.preferences import get_preferences, update_preferences
+
+    init_db()
+    update_preferences(123, goal_minutes=450, timezone_name="Europe/London")
+    update_preferences(123, automatic=False)
+    assert get_preferences(123) == ("Europe/London", 450, False)
+    assert get_preferences(456) == ("Europe/Moscow", 480, True)
+
+
+def test_comparison_uses_only_confirmed_pairs_for_this_user(database):
+    from app.db.sleep import get_detection_comparison
+
+    init_db()
+    period = _period()
+    detected, = save_detected_sleep(123, [period])
+    save_detected_sleep(456, [period])
+    confirm_detected_sleep(123, detected, (period["start"], period["end"], 30))
+    assert get_detection_comparison(123) == (1, 30, -30)
+    assert get_detection_comparison(456) == (0, None, None)
+
+
+def test_disabled_tracking_does_not_store_an_activity_event(database, monkeypatch):
+    from app.api.api import ActivityEvent, receive_activity
+    from app.db.preferences import update_preferences
+
+    init_db()
+    monkeypatch.setenv("ACTIVITY_API_TOKEN", "test-token")
+    monkeypatch.setenv("SLEEP_TRACKER_USER_ID", "123")
+    update_preferences(123, automatic=False)
+    event = ActivityEvent(event_type="offline", event_time=datetime.now(timezone.utc))
+    assert receive_activity(event, "Bearer test-token") == {"success": True, "saved": False}
+    update_preferences(123, automatic=True)
+    assert receive_activity(event, "Bearer test-token") == {"success": True, "saved": True}

@@ -519,3 +519,30 @@ def find_sleep_overlaps(user_id: int, new_start: str, new_end: str):
             })
 
     return overlaps
+
+def get_sleep_period(user_id, start_date, end_date):
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT sleep_date, sleep_start, wake_up, duration_minutes
+                FROM sleep_records
+                WHERE user_id = %s AND sleep_date BETWEEN %s AND %s
+                  AND wake_up IS NOT NULL AND duration_minutes > 0
+                ORDER BY sleep_date, id
+            """, (user_id, start_date.isoformat(), end_date.isoformat()))
+            return cursor.fetchall()
+
+
+def get_detection_comparison(user_id):
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT COUNT(*),
+                       AVG(ABS(r.duration_minutes - d.sleep_minutes)),
+                       AVG(r.duration_minutes - d.sleep_minutes)
+                FROM detected_sleep AS d
+                JOIN sleep_records AS r ON r.user_id = d.user_id
+                    AND r.source = 'detected_confirmed:' || d.id::text
+                WHERE d.user_id = %s AND r.duration_minutes > 0
+            """, (user_id,))
+            return cursor.fetchone()

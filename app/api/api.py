@@ -10,6 +10,7 @@ from app.services.sleep_detector import (
     merge_sleeping_intervals,
 )
 from app.db.schema import init_db
+from app.db.preferences import get_preferences
 from app.db.activity import save_activity_event
 from app.db.sleep import save_detected_sleep
 
@@ -50,6 +51,9 @@ def receive_activity(
         raise HTTPException(status_code=503, detail="Приём событий не настроен") from None
     if user_id <= 0:
         raise HTTPException(status_code=503, detail="Приём событий не настроен")
+
+    if not get_preferences(user_id)[2]:
+        return {"success": True, "saved": False}
 
     saved = save_activity_event(
         user_id=user_id,
