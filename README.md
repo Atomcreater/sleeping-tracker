@@ -1,6 +1,15 @@
-# Sleeping Tracker
+<h1 align="center">Sleeping Tracker</h1>
+<p align="center">Дневник сна в Telegram с автоматической оценкой интервалов по активности iPhone.</p>
 
-> Telegram-дневник сна с ручными записями и оценкой интервалов по активности iPhone.
+<p align="center">
+  <img alt="Стек — Python и PostgreSQL" src="https://img.shields.io/static/v1?label=%D0%A1%D1%82%D0%B5%D0%BA&amp;message=Python+%D0%B8+PostgreSQL&amp;color=6A398A&amp;style=flat-square">
+  <img alt="Сборка — Docker Compose" src="https://img.shields.io/static/v1?label=%D0%A1%D0%B1%D0%BE%D1%80%D0%BA%D0%B0&amp;message=Docker+Compose&amp;color=6A398A&amp;style=flat-square">
+  <img alt="Автотесты — 16 пройдено" src="https://img.shields.io/static/v1?label=%D0%90%D0%B2%D1%82%D0%BE%D1%82%D0%B5%D1%81%D1%82%D1%8B&amp;message=16+%D0%BF%D1%80%D0%BE%D0%B9%D0%B4%D0%B5%D0%BD%D0%BE&amp;color=6A398A&amp;style=flat-square">
+</p>
+
+<p align="center"><a href="#что-удалось-проверить">Результаты</a> · <a href="#технологии">Технологии</a> · <a href="#запуск">Запуск</a> · <a href="#активность-iphone">Настройка iPhone</a></p>
+
+---
 
 ## Что удалось проверить
 
@@ -22,7 +31,13 @@
 | asyncio | Параллельная работа бота, API и фонового обработчика |
 | Docker Compose, pytest | Запуск сервиса и интеграционные проверки |
 
-**Путь события:** iPhone → FastAPI → PostgreSQL → оценка интервала → очередь → Telegram.
+```mermaid
+flowchart LR
+    A["События с iPhone"] --> B["Приём через FastAPI"]
+    B --> C["Оценка интервала сна"]
+    C --> D["Очередь в PostgreSQL"]
+    D --> E["Уведомление в Telegram"]
+```
 
 ## Что умеет бот
 
